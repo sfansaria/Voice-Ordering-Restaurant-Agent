@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Staff</title>
+<style>
+  :root { --bg:#f4f1ec; --card:#fff; --ink:#1d1b18; --mute:#6f6a62; --line:#ddd6cb; --ok:#2f855a; --off:#c53030; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#161513; --card:#22201d; --ink:#f1ede6; --mute:#a39d92; --line:#38342f; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  .wrap { max-width:900px; margin:0 auto; padding:16px; display:grid; gap:16px; grid-template-columns:1fr 1fr; }
+  @media (max-width: 760px) { .wrap { grid-template-columns:1fr; } }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; }
+  h1 { font-size:18px; margin:0 0 10px; } h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--mute); margin:14px 0 4px; }
+  .row { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px 0; border-bottom:1px solid var(--line); }
+  .row small { display:block; color:var(--mute); }
+  button { font:inherit; font-weight:600; padding:6px 12px; border-radius:8px; border:0; color:#fff; cursor:pointer; min-height:36px; background:var(--ok); }
+  button.off { background:var(--off); }
+  .empty { color:var(--mute); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <section class="panel"><h1>Help requests</h1><div id="calls"></div></section>
+  <section class="panel"><h1>Stock</h1><div id="menu"></div></section>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+const el = (tag, text) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; return e; };
+
+async function loadCalls() {
+  const { calls } = await (await fetch("/api/staff_calls")).json();
+  const box = $("calls"); box.replaceChildren();
+  if (!calls.length) box.append(Object.assign(el("div", "No requests"), { className: "empty" }));
+  for (const c of calls) {
+    const row = el("div"); row.className = "row";
+    const left = el("div", "Table " + (c.table_no ?? "?") + ": " + c.reason);
+    left.append(Object.assign(el("small", c.created_at + " UTC · order " + c.order_id), {}));
+    row.append(left); box.append(row);
+  }
+}
+
+async function loadMenu() {
+  const { items } = await (await fetch("/api/menu")).json();
+  const box = $("menu"); box.replaceChildren();
+  let cat = null;
+  for (const it of items) {
+    if (it.category !== cat) { cat = it.category; box.append(el("h2", cat)); }
+    const row = el("div"); row.className = "row";
+    row.append(el("div", it.name));
+    const b = el("button", it.available ? "In stock" : "Out of stock");
+    if (!it.available) b.className = "off";
+    b.onclick = async () => {
+      await fetch("/api/menu/" + it.id + "/available", { method: "POST", headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ available: !it.available }) });
+      loadMenu();
+    };
+    row.append(b); box.append(row);
+  }
+}
+
+loadCalls(); loadMenu();
+setInterval(loadCalls, 3000);
+</script>
+</body>
+</html>

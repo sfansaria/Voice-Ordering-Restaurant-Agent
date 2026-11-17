@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Order here</title>
+<style>
+  :root { --bg:#f4f1ec; --card:#fff; --ink:#1d1b18; --mute:#6f6a62; --line:#ddd6cb; --accent:#d9480f; --me:#2b6cb0; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#161513; --card:#22201d; --ink:#f1ede6; --mute:#a39d92; --line:#38342f; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  .wrap { max-width:900px; margin:0 auto; padding:16px; display:grid; gap:16px; grid-template-columns:1fr 280px; }
+  @media (max-width: 760px) { .wrap { grid-template-columns:1fr; } }
+  h1 { font-size:20px; margin:0 0 4px; } .sub { color:var(--mute); font-size:14px; margin:0 0 12px; }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; }
+  #log { height:50vh; overflow:auto; display:flex; flex-direction:column; gap:8px; margin-bottom:12px; }
+  .msg { max-width:85%; padding:8px 12px; border-radius:12px; white-space:pre-wrap; }
+  .msg.agent { background:var(--bg); align-self:flex-start; }
+  .msg.me { background:var(--me); color:#fff; align-self:flex-end; }
+  .msg.pending { color:var(--mute); font-style:italic; }
+  form { display:flex; gap:8px; }
+  input { flex:1; font:inherit; padding:12px; border-radius:10px; border:1px solid var(--line);
+          background:var(--bg); color:var(--ink); min-height:44px; }
+  button { font:inherit; font-weight:600; padding:0 18px; border-radius:10px; border:0; background:var(--accent);
+           color:#fff; cursor:pointer; min-height:44px; }
+  button:disabled, input:disabled { opacity:.5; cursor:not-allowed; }
+  .line { display:flex; justify-content:space-between; gap:8px; padding:6px 0; border-bottom:1px solid var(--line); }
+  .line small { display:block; color:var(--mute); }
+  .total { display:flex; justify-content:space-between; font-weight:700; margin-top:10px; }
+  .state { margin-top:10px; font-size:13px; color:var(--mute); }
+  .done { color:#2f855a; font-weight:600; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <section class="panel">
+    <h1>Order here</h1>
+    <p class="sub" id="table"></p>
+    <div id="log" aria-live="polite"></div>
+    <form id="form">
+      <input id="text" autocomplete="off" maxlength="500" placeholder="Type your order…" aria-label="Your message" disabled>
+      <button id="send" disabled>Send</button>
+    </form>
+  </section>
+  <aside class="panel">
+    <h1>Your order</h1>
+    <div id="lines"><span class="sub">Nothing yet</span></div>
+    <div class="total"><span>Total</span><span id="total">£0.00</span></div>
+    <div class="state" id="state"></div>
+  </aside>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+const table = new URLSearchParams(location.search).get("table") || "1";
+$("table").textContent = "Table " + table;
+let sid = null;
+
+function say(text, who, cls) {
+  const d = document.createElement("div");
+  d.className = "msg " + who + (cls ? " " + cls : "");
+  d.textContent = text;
+  $("log").append(d);
+  $("log").scrollTop = $("log").scrollHeight;
+  return d;
+}
+
+function showOrder(o) {
+  const box = $("lines");
+  box.replaceChildren();
+  if (!o.lines.length) { const s = document.createElement("span"); s.className = "sub"; s.textContent = "Nothing yet"; box.append(s); }
+  for (const l of o.lines) {
+    const row = document.createElement("div"); row.className = "line";
+    const left = document.createElement("div");
+    left.textContent = l.qty + "× " + l.name;
+    if (l.notes) { const n = document.createElement("small"); n.textContent = l.notes; left.append(n); }
+    const right = document.createElement("div"); right.textContent = l.line_total;
+    row.append(left, right); box.append(row);
+  }
+  $("total").lastChild.textContent = o.total;
+  $("state").textContent = { draft: "Building your order", awaiting_confirmation: "Waiting for your confirmation",
+                             submitted: "" }[o.state] || "";
+}
+
+function finish() {
+  $("text").disabled = true; $("send").disabled = true;
+  const s = $("state"); s.textContent = "Sent to the kitchen. Thank you!"; s.className = "state done";
+}
+
+async function post(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+  return r.json();
+}
+
+async function start() {
+  try {
+    const r = await post("/api/session", { table_no: table });
+    sid = r.session_id; say(r.reply, "agent"); showOrder(r.order);
+    $("text").disabled = false; $("send").disabled = false; $("text").focus();
+  } catch (e) { say("Could not start: " + e.message, "agent"); }
+}
+
+$("form").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const text = $("text").value.trim();
+  if (!text || !sid) return;
+  $("text").value = ""; $("text").disabled = true; $("send").disabled = true;
+  say(text, "me");
+  const wait = say("…", "agent", "pending");
+  try {
+    const r = await post("/api/chat", { session_id: sid, text });
+    wait.remove(); say(r.reply, "agent"); showOrder(r.order);
+    if (r.done) finish(); else { $("text").disabled = false; $("send").disabled = false; $("text").focus(); }
+  } catch (e) {
+    wait.remove(); say("Sorry, something went wrong: " + e.message, "agent");
+    $("text").disabled = false; $("send").disabled = false;
+  }
+};
+start();
+</script>
+</body>
+</html>

@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kitchen display</title>
+<style>
+  :root { --bg:#f4f1ec; --card:#fff; --ink:#1d1b18; --mute:#6f6a62; --line:#ddd6cb;
+          --new:#d9480f; --prep:#b7791f; --ready:#2f855a; --late:#c53030; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#161513; --card:#22201d; --ink:#f1ede6; --mute:#a39d92; --line:#38342f; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; flex-wrap:wrap; gap:12px; align-items:center; padding:12px 16px;
+           border-bottom:1px solid var(--line); position:sticky; top:0; background:var(--bg); z-index:1; }
+  h1 { font-size:18px; margin:0 auto 0 0; }
+  select { font:inherit; padding:6px 10px; border-radius:8px; border:1px solid var(--line);
+           background:var(--card); color:var(--ink); }
+  #status { color:var(--mute); font-size:13px; }
+  main { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:16px; padding:16px; }
+  @media (max-width: 800px) { main { grid-template-columns:1fr; } }
+  .col h2 { font-size:14px; text-transform:uppercase; letter-spacing:.06em; color:var(--mute); margin:0 0 8px; }
+  .empty { color:var(--mute); font-size:14px; padding:12px 0; }
+  .ticket { background:var(--card); border:1px solid var(--line); border-left:6px solid var(--c);
+            border-radius:10px; padding:12px; margin-bottom:12px; }
+  .ticket.new { --c:var(--new); } .ticket.preparing { --c:var(--prep); } .ticket.ready { --c:var(--ready); }
+  .ticket.late { outline:2px solid var(--late); }
+  .top { display:flex; justify-content:space-between; gap:8px; font-weight:600; }
+  .age { font-variant-numeric:tabular-nums; color:var(--mute); font-weight:500; }
+  .late .age { color:var(--late); font-weight:700; }
+  .station { font-size:12px; color:var(--mute); margin-bottom:6px; }
+  ul { list-style:none; margin:8px 0; padding:0; }
+  li { padding:4px 0; font-size:18px; }
+  li .qty { font-weight:700; margin-right:6px; }
+  li .note { display:block; font-size:14px; color:var(--late); font-weight:600; }
+  button { font:inherit; font-weight:600; padding:10px 14px; border-radius:8px; border:0; cursor:pointer;
+           background:var(--c); color:#fff; width:100%; min-height:44px; }
+  .badge { display:inline-block; background:var(--ready); color:#fff; font-size:12px; padding:2px 8px;
+           border-radius:999px; margin-top:6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Kitchen display</h1>
+  <label>Station <select id="station"></select></label>
+  <span id="status">connecting…</span>
+</header>
+<main>
+  <section class="col"><h2>New</h2><div id="new"></div></section>
+  <section class="col"><h2>Preparing</h2><div id="preparing"></div></section>
+  <section class="col"><h2>Ready (last 30 min)</h2><div id="ready"></div></section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const NEXT = { new: ["preparing", "Start preparing"], preparing: ["ready", "Mark ready"] };
+let station = "";
+try { station = localStorage.getItem("station") || ""; } catch (e) {}
+
+function fmt(sec) {
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return m + ":" + String(s).padStart(2, "0");
+}
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;   // textContent only: customer notes are untrusted
+  return e;
+}
+
+function renderTicket(t) {
+  const card = el("div", "ticket " + t.status + (t.status !== "ready" && t.age_seconds > 600 ? " late" : ""));
+  const top = el("div", "top");
+  top.append(el("span", "", "Table " + t.table_no), el("span", "age", fmt(t.age_seconds)));
+  card.append(top, el("div", "station", t.station + " · order " + t.order_id));
+  const ul = el("ul");
+  for (const it of t.items) {
+    const li = el("li");
+    li.append(el("span", "qty", it.qty + "×"), document.createTextNode(it.name));
+    if (it.notes) li.append(el("span", "note", it.notes));
+    ul.append(li);
+  }
+  card.append(ul);
+  if (NEXT[t.status]) {
+    const b = el("button", "", NEXT[t.status][1]);
+    b.onclick = async () => {
+      b.disabled = true;
+      await fetch("/api/tickets/" + t.id + "/status", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: NEXT[t.status][0] }),
+      });
+      refresh();
+    };
+    card.append(b);
+  } else if (t.order_all_ready) {
+    card.append(el("span", "badge", "Whole order ready: serve table " + t.table_no));
+  }
+  return card;
+}
+
+async function refresh() {
+  try {
+    const q = new URLSearchParams({ include_ready: "true" });
+    if (station) q.set("station", station);
+    const res = await fetch("/api/tickets?" + q);
+    const { tickets } = await res.json();
+    for (const col of ["new", "preparing", "ready"]) {
+      const box = $(col);
+      const mine = tickets.filter((t) => t.status === col && (col !== "ready" || t.age_seconds < 1800));
+      box.replaceChildren(...(mine.length ? mine.map(renderTicket) : [el("div", "empty", "Nothing here")]));
+    }
+    $("status").textContent = "updated " + new Date().toLocaleTimeString();
+  } catch (e) {
+    $("status").textContent = "connection lost, retrying…";
+  }
+}
+
+async function init() {
+  const { stations } = await (await fetch("/api/stations")).json();
+  const sel = $("station");
+  for (const s of ["", ...stations]) {
+    const o = el("option", "", s || "All stations");
+    o.value = s;
+    sel.append(o);
+  }
+  sel.value = stations.includes(station) ? station : "";
+  station = sel.value;
+  sel.onchange = () => {
+    station = sel.value;
+    try { localStorage.setItem("station", station); } catch (e) {}
+    refresh();
+  };
+  refresh();
+  setInterval(refresh, 2000);
+}
+init();
+</script>
+</body>
+</html>
