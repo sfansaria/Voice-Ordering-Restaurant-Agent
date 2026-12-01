@@ -11,6 +11,7 @@ Choose another model:   set OLLAMA_MODEL=llama3.1:8b   (Windows)  /  export OLLA
 """
 import json
 import os
+import re
 
 from db import connect, seed_menu
 from tools import TOOL_SCHEMAS, OrderTools
@@ -66,8 +67,59 @@ def clean_args(args) -> dict:
     return args
 
 
+# ---- Confirmation is decided by CODE, not by the model --------------------------------
+# Small models sometimes say "Your order is confirmed!" without ever calling submit_order,
+# so the kitchen gets nothing. Two safeguards:
+#   1. After a read-back, a plain "yes" submits the order directly (no model involved).
+#   2. If the model claims the order was sent when it wasn't, its reply is replaced.
+
+YES_WORDS = {"yes", "yeah", "yep", "yup", "yea", "confirm", "confirmed", "correct", "sure", "right", "send", "go"}
+FILLER_WORDS = {"please", "thats", "that's", "that", "is", "it", "order", "thanks", "thank", "you", "ahead", "the", "my"}
+CLAIMS_SENT = re.compile(
+    r"\b(confirmed|sent to the kitchen|has been sent|been submitted|is with the kitchen|on its way)\b", re.I
+)
+
+
+def is_plain_yes(text: str) -> bool:
+    """True only for a bare confirmation like 'yes', 'yes yes', 'yeah please', 'yes, send it'.
+    Anything with other content ('ok with strawberry', 'yes but add a cola') is NOT a plain yes."""
+    words = re.findall(r"[a-z']+", (text or "").lower())
+    return bool(words) and all(w in YES_WORDS | FILLER_WORDS for w in words) and any(w in YES_WORDS for w in words)
+
+
+def confirm_order(tools: OrderTools, messages: list) -> str:
+    """Submit the order from code and record the exchange in the conversation history."""
+    out = tools.submit_order()
+    if out.get("status") in ("submitted", "already_submitted"):
+        reply = "Thank you! Your order has been sent to the kitchen."
+    else:
+        tools.call("call_staff", {"reason": "Could not submit order after customer confirmed"})
+        reply = "Sorry, I couldn't send your order. A team member is coming to help you."
+    messages.append({"role": "assistant", "content": reply})
+    return reply
+
+
+def guard_reply(reply: str, state: str) -> str:
+    """Never let the customer be told the order was sent when it was not."""
+    if state == "submitted" or not CLAIMS_SENT.search(reply):
+        return reply
+    if state == "awaiting_confirmation":
+        return "I haven't sent your order yet. Please say yes, or press Confirm, to send it to the kitchen."
+    return "Your order isn't finished yet. Tell me if you'd like anything else, or say that's all and I'll read it back."
+
+
+def _last_user_text(messages: list) -> str:
+    for m in reversed(messages):
+        if isinstance(m, dict) and m.get("role") == "user" and isinstance(m.get("content"), str):
+            return m["content"]
+    return ""
+
+
 def run_turn(client, tools: OrderTools, messages: list, verbose: bool = True) -> str:
     """think -> act -> observe loop for one customer message."""
+    if tools.get_order_summary()["state"] == "awaiting_confirmation" and is_plain_yes(_last_user_text(messages)):
+        return confirm_order(tools, messages)
+
     for _ in range(MAX_STEPS_PER_TURN):
         resp = client.chat(
             model=MODEL,
@@ -80,7 +132,11 @@ def run_turn(client, tools: OrderTools, messages: list, verbose: bool = True) ->
 
         calls = msg.get("tool_calls") or []
         if not calls:
-            return (msg.get("content") or "").strip()
+            reply = (msg.get("content") or "").strip()
+            safe = guard_reply(reply, tools.get_order_summary()["state"])
+            if safe != reply:   # keep the false claim out of the conversation history too
+                messages[-1] = {"role": "assistant", "content": safe}
+            return safe
 
         for call in calls:
             name = call["function"]["name"]

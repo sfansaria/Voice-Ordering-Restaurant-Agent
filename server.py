@@ -17,7 +17,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from agent_local import run_turn
+from agent_local import confirm_order, run_turn
 from db import connect, seed_menu
 from tools import OrderTools
 
@@ -119,6 +119,35 @@ def chat(body: ChatIn):
                 session["messages"].pop()  # drop the unanswered message
                 return {"reply": "Sorry, I'm having trouble. A team member is coming to help you.",
                         "order": tools.get_order_summary(), "done": False}
+        summary = tools.get_order_summary()
+        return {"reply": reply, "order": summary, "done": summary["state"] == "submitted"}
+    finally:
+        conn.close()
+
+
+class ConfirmIn(BaseModel):
+    session_id: str
+
+
+@app.post("/api/confirm")
+def confirm(body: ConfirmIn):
+    """The Confirm button. Sends the order to the kitchen from code, with no model involved."""
+    with _sessions_lock:
+        session = _sessions.get(body.session_id)
+    if session is None:
+        raise HTTPException(404, "Unknown session. Start a new one.")
+    conn = db()
+    try:
+        tools = OrderTools(conn, order_id=session["order_id"])
+        with session["lock"]:
+            state = tools.get_order_summary()["state"]
+            if state == "awaiting_confirmation":
+                session["messages"].append({"role": "user", "content": "Yes, confirm."})
+                reply = confirm_order(tools, session["messages"])
+            elif state == "submitted":
+                reply = "Your order is already with the kitchen."
+            else:
+                raise HTTPException(409, "Nothing to confirm yet. Finish ordering and hear the read-back first.")
         summary = tools.get_order_summary()
         return {"reply": reply, "order": summary, "done": summary["state"] == "submitted"}
     finally:

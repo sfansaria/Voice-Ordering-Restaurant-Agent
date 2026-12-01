@@ -1,5 +1,7 @@
-# Voice-Ordering-Restaurant-Agent
-A customer places an order by chatting with an AI agent. When they confirm, the order appears on the right kitchen screens with no waiter in between. The language model runs **locally with Ollama**, so
+# Restaurant ordering agent
+
+A customer places an order by chatting with an AI agent. When they confirm, the order appears on the
+right kitchen screens with no waiter in between. The language model runs **locally with Ollama**, so
 there are no API keys and no charges.
 
 > Status: working text version. Voice input and output are the next step.
@@ -25,6 +27,19 @@ Staff page    ◄──►        ▼                  tools.py (the rules)
 - If the model claims the order was sent when it wasn't, the customer sees a corrected message.
 - Submitting twice does nothing the second time, and a submitted order is locked.
 - Quantities, item ids and stock are validated. Allergy doubts go to a human (`call_staff`).
+
+### How confirmation works
+After the model calls `read_back_order`, the order is in the `awaiting_confirmation` state. From there:
+
+| Customer does | What happens |
+|---|---|
+| Presses the green **Confirm** button | `POST /api/confirm` sends the order to the kitchen. No model call. |
+| Types a bare "yes" ("yes", "yes yes", "yeah please", "yes, send it", "confirm", "sure") | `agent_local.is_plain_yes` matches and the order is sent from code. No model call. |
+| Types anything else ("ok with strawberry ice cream", "yes but add a cola", a bare "ok") | Goes to the model as a normal message. Nothing is sent. |
+| Changes the order | The state returns to `draft`, so a new read-back is needed. |
+
+If the model's reply says the order is "confirmed" or "sent to the kitchen" while it hasn't been, `guard_reply`
+replaces it with "I haven't sent your order yet. Please say yes, or press Confirm…".
 
 ## Requirements
 - Python 3.10 or newer (3.12 recommended)
@@ -62,10 +77,24 @@ Terminal-only chat (no web pages): `python agent_local.py`
 ## Tests
 No model or internet needed. They use a scripted fake model.
 ```bash
-python test_tools.py
-python test_agent_local.py
-python test_server.py
+python test_tools.py          # 11 tests: menu search, order rules, confirmation gate, tickets
+python test_agent_local.py    # 9 tests: agent loop, sloppy model arguments, "yes" detection, false-claim guard
+python test_server.py         # 11 tests: pages, order to kitchen, ticket status, Confirm button, failures
 ```
+In `test_server.py` you may see a printed traceback ending in `ConnectionError: ollama is not running`.
+That is expected: one test simulates a broken model to check the app still calls staff.
+
+## Web endpoints
+| Method and path | Used by | Purpose |
+|---|---|---|
+| `GET /`, `/kitchen`, `/staff` | browser | The three pages |
+| `POST /api/session` | customer | Start an order for a table |
+| `POST /api/chat` | customer | Send a message to the agent |
+| `POST /api/confirm` | customer | Confirm button: send the order to the kitchen |
+| `GET /api/stations`, `GET /api/tickets` | kitchen | Stations and active tickets |
+| `POST /api/tickets/{id}/status` | kitchen | Set `new`, `preparing` or `ready` |
+| `GET /api/menu`, `POST /api/menu/{id}/available` | staff | Stock toggles |
+| `GET /api/staff_calls` | staff | Help requests and agent errors |
 
 ## Files
 | File | Purpose |

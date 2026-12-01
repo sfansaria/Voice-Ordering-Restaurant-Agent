@@ -31,6 +31,7 @@
   .total { display:flex; justify-content:space-between; font-weight:700; margin-top:10px; }
   .state { margin-top:10px; font-size:13px; color:var(--mute); }
   .done { color:#2f855a; font-weight:600; }
+  .confirm { width:100%; margin-top:12px; background:#2f855a; font-size:17px; }
 </style>
 </head>
 <body>
@@ -43,6 +44,7 @@
       <input id="text" autocomplete="off" maxlength="500" placeholder="Type your order…" aria-label="Your message" disabled>
       <button id="send" disabled>Send</button>
     </form>
+    <button id="confirm" class="confirm" hidden>Confirm order and send to kitchen</button>
   </section>
   <aside class="panel">
     <h1>Your order</h1>
@@ -81,10 +83,11 @@ function showOrder(o) {
   $("total").lastChild.textContent = o.total;
   $("state").textContent = { draft: "Building your order", awaiting_confirmation: "Waiting for your confirmation",
                              submitted: "" }[o.state] || "";
+  $("confirm").hidden = o.state !== "awaiting_confirmation";   // only after the read-back
 }
 
 function finish() {
-  $("text").disabled = true; $("send").disabled = true;
+  $("text").disabled = true; $("send").disabled = true; $("confirm").hidden = true;
   const s = $("state"); s.textContent = "Sent to the kitchen. Thank you!"; s.className = "state done";
 }
 
@@ -117,6 +120,19 @@ $("form").onsubmit = async (ev) => {
     wait.remove(); say("Sorry, something went wrong: " + e.message, "agent");
     $("text").disabled = false; $("send").disabled = false;
   }
+};
+$("confirm").onclick = async () => {
+  if (!sid) return;
+  $("confirm").disabled = true; $("text").disabled = true; $("send").disabled = true;
+  try {
+    const r = await post("/api/confirm", { session_id: sid });
+    say(r.reply, "agent"); showOrder(r.order);
+    if (r.done) finish();
+  } catch (e) {
+    say("Sorry, something went wrong: " + e.message, "agent");
+    $("text").disabled = false; $("send").disabled = false;
+  }
+  $("confirm").disabled = false;
 };
 start();
 </script>

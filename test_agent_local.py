@@ -42,8 +42,7 @@ class LocalLoopTests(unittest.TestCase):
             {"role": "assistant", "content": "Two margheritas and a lemonade. Anything else?"},
             {"role": "assistant", "content": "", "tool_calls": [call("read_back_order")]},
             {"role": "assistant", "content": "That is £25.50. Shall I send it?"},
-            {"role": "assistant", "content": "", "tool_calls": [call("submit_order")]},
-            {"role": "assistant", "content": "Your order is with the kitchen."},
+            # no submit_order here: the plain "yes" below is handled by code, not by the model
         ])
         msgs = [{"role": "user", "content": "two margheritas no basil and a lemonade"}]
         self.assertIn("Anything else", agent_local.run_turn(client, t, msgs, verbose=False))
@@ -74,6 +73,57 @@ class LocalLoopTests(unittest.TestCase):
         reply = agent_local.run_turn(client, t, [{"role": "user", "content": "hi"}], verbose=False)
         self.assertIn("team member", reply)
         self.assertEqual(t.conn.execute("SELECT COUNT(*) FROM staff_calls").fetchone()[0], 1)
+
+    def test_plain_yes_detection(self):
+        for yes in ["yes", "Yes yes!", "yeah please", "yep, that's right", "Confirm", "yes, send it", "sure"]:
+            self.assertTrue(agent_local.is_plain_yes(yes), yes)
+        for other in ["ok with strawberry ice cream", "yes but make it two", "no", "not yet", "yes no", "",
+                      "yes add a cola", "what is in it"]:
+            self.assertFalse(agent_local.is_plain_yes(other), other)
+
+    def test_plain_yes_submits_without_asking_the_model(self):
+        t = fresh()
+        t.add_item(1, 1)
+        t.read_back_order()
+        client = FakeClient([])                      # any model call would raise IndexError
+        reply = agent_local.run_turn(client, t, [{"role": "user", "content": "yes yes"}], verbose=False)
+        self.assertIn("sent to the kitchen", reply)
+        self.assertEqual(t.get_order_summary()["state"], "submitted")
+        self.assertEqual(t.conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0], 1)
+
+    def test_yes_with_extra_words_goes_to_the_model_not_submitted(self):
+        t = fresh()
+        t.add_item(1, 1)
+        t.read_back_order()
+        client = FakeClient([{"role": "assistant", "content": "Sure, which drink would you like?"}])
+        agent_local.run_turn(client, t, [{"role": "user", "content": "yes but add a drink"}], verbose=False)
+        self.assertEqual(t.conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0], 0)
+
+    def test_false_confirmation_claim_is_replaced(self):
+        """The real failure: the model says 'Your order is confirmed!' without calling submit_order."""
+        for setup, expect in [("draft", "isn't finished"), ("awaiting", "haven't sent")]:
+            t = fresh()
+            t.add_item(1, 1)
+            if setup == "awaiting":
+                t.read_back_order()
+            client = FakeClient([{"role": "assistant", "content": "Your order is confirmed! 🍕 Thank you!"}])
+            msgs = [{"role": "user", "content": "ok with strawberry"}]
+            reply = agent_local.run_turn(client, t, msgs, verbose=False)
+            self.assertIn(expect, reply)
+            self.assertNotIn("confirmed", reply)
+            self.assertNotIn("confirmed", msgs[-1]["content"])          # not left in the history either
+            self.assertEqual(t.conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0], 0)
+
+    def test_true_confirmation_after_real_submit_is_allowed(self):
+        t = fresh()
+        t.add_item(1, 1)
+        t.read_back_order()
+        client = FakeClient([
+            {"role": "assistant", "content": "", "tool_calls": [call("submit_order")]},
+            {"role": "assistant", "content": "Your order is confirmed and with the kitchen."},
+        ])
+        reply = agent_local.run_turn(client, t, [{"role": "user", "content": "go for it"}], verbose=False)
+        self.assertIn("confirmed", reply)
 
     def test_schema_conversion(self):
         names = {x["function"]["name"] for x in agent_local.OLLAMA_TOOLS}

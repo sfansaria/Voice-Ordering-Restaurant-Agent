@@ -44,8 +44,7 @@ class ServerTests(unittest.TestCase):
             text("Two margheritas and a lemonade. Anything else?"),
             tool(call("read_back_order")),
             text("That is £25.50. Shall I send it?"),
-            tool(call("submit_order")),
-            text("It's with the kitchen."),
+            # the typed "yes" below is handled by code (no model call)
         ])
         s = self.http.post("/api/session", json={"table_no": table}).json()
         sid = s["session_id"]
@@ -120,6 +119,43 @@ class ServerTests(unittest.TestCase):
         r = self.http.post("/api/chat", json={"session_id": sid, "text": "tandoori chicken"}).json()
         self.assertEqual(r["order"]["lines"], [])
         self.http.post("/api/menu/5/available", json={"available": True})
+
+    def read_back_only(self, table):
+        server._client = FakeClient([
+            tool(call("add_item", item_id=10, qty=1)), text("One lemonade. Anything else?"),
+            tool(call("read_back_order")), text("One lemonade, £3.50. Shall I send it?"),
+        ])
+        sid = self.http.post("/api/session", json={"table_no": table}).json()["session_id"]
+        self.http.post("/api/chat", json={"session_id": sid, "text": "a lemonade"})
+        r = self.http.post("/api/chat", json={"session_id": sid, "text": "that's all"}).json()
+        self.assertEqual(r["order"]["state"], "awaiting_confirmation")
+        return sid
+
+    def test_confirm_button_sends_order_without_the_model(self):
+        sid = self.read_back_only("13")
+        server._client = FakeClient([])                 # a model call would raise
+        r = self.http.post("/api/confirm", json={"session_id": sid}).json()
+        self.assertTrue(r["done"])
+        bar = [t for t in self.http.get("/api/tickets", params={"station": "bar"}).json()["tickets"] if t["table_no"] == "13"]
+        self.assertEqual(len(bar), 1)
+        again = self.http.post("/api/confirm", json={"session_id": sid}).json()   # double click is harmless
+        self.assertTrue(again["done"])
+        self.assertEqual(len([t for t in self.http.get("/api/tickets", params={"station": "bar"}).json()["tickets"]
+                              if t["table_no"] == "13"]), 1)
+
+    def test_confirm_refused_before_read_back(self):
+        server._client = FakeClient([])
+        sid = self.http.post("/api/session", json={"table_no": "14"}).json()["session_id"]
+        self.assertEqual(self.http.post("/api/confirm", json={"session_id": sid}).status_code, 409)
+        self.assertEqual(self.http.post("/api/confirm", json={"session_id": "nope"}).status_code, 404)
+
+    def test_model_lying_about_confirmation_does_not_reach_the_customer(self):
+        sid = self.read_back_only("15")
+        server._client = FakeClient([text("Your order is confirmed! 🍕")])
+        r = self.http.post("/api/chat", json={"session_id": sid, "text": "ok with strawberry ice cream"}).json()
+        self.assertFalse(r["done"])
+        self.assertIn("haven't sent", r["reply"])
+        self.assertEqual([t for t in self.http.get("/api/tickets").json()["tickets"] if t["table_no"] == "15"], [])
 
     def test_input_limits(self):
         sid = self.http.post("/api/session", json={}).json()["session_id"]
